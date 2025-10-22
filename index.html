@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>이미지 박스 좌표 추출기</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 폰트 설정 및 기본 스타일 */
+        body { font-family: 'Inter', sans-serif; background-color: #f7f7f7; }
+        
+        /* 전체 컨테이너 최대 너비 1200px 적용 */
+        .main-container {
+            max-width: 1200px;
+        }
+
+        /* 드래그 영역 하이라이트 스타일 */
+        #dropArea.highlight {
+            border-color: #f59e0b;
+            background-color: #fffbeb;
+            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.4);
+            transform: scale(1.01);
+            transition: all 0.2s ease-out;
+        }
+
+        #imageContainer {
+            position: relative;
+            /* 요청에 따라 스켈레톤 상태의 높이를 300px로 설정 */
+            width: 100%;
+            height: 300px; 
+            background-color: #e9e9e9;
+            border: 2px dashed #ccc;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            margin: 0 auto;
+            transition: height 0.3s ease; /* 높이 변화 애니메이션 추가 */
+        }
+
+        /* 이미지가 로드되었을 때 (레터박스 제거) */
+        #imageContainer.has-image {
+            border: none;
+            background-color: transparent; /* 레터박스가 없으므로 배경색도 투명하게 */
+            height: auto; /* 이미지의 비율에 맞춰 컨테이너 높이 자동 조정 */
+            align-items: flex-start; /* 내용이 위쪽에서 시작하도록 조정 */
+        }
+
+        #uploadedImage {
+            width: 100%;
+            height: auto; /* 이미지의 비율을 유지하며 컨테이너 폭에 맞춤 */
+            object-fit: unset; /* object-fit 사용 안 함 (레터박스 방지) */
+            display: none;
+        }
+        #boundingBox {
+            position: absolute;
+            background-color: rgba(255, 0, 0, 0.4);
+            cursor: move;
+            border: 2px dashed #fff;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        /* Resizing handles */
+        .resizer {
+            position: absolute;
+            background-color: transparent;
+            border: none;
+            z-index: 100;
+        }
+        [data-direction="tl"], [data-direction="tr"], [data-direction="bl"], [data-direction="br"] {
+            width: 16px; height: 16px;
+        }
+        [data-direction="tl"] { top: -8px; left: -8px; cursor: nwse-resize; }
+        [data-direction="tr"] { top: -8px; right: -8px; cursor: nesw-resize; }
+        [data-direction="bl"] { bottom: -8px; left: -8px; cursor: nesw-resize; }
+        [data-direction="br"] { bottom: -8px; right: -8px; cursor: nwse-resize; }
+
+        [data-direction="t"], [data-direction="b"] {
+            width: 100%; height: 10px; left: 0;
+        }
+        [data-direction="t"] { top: -5px; cursor: ns-resize; }
+        [data-direction="b"] { bottom: -5px; cursor: ns-resize; }
+
+        [data-direction="l"], [data-direction="r"] {
+            width: 10px; height: 100%; top: 0;
+        }
+        [data-direction="l"] { left: -5px; cursor: ew-resize; }
+        [data-direction="r"] { right: -5px; cursor: ew-resize; }
+
+        /* Input field styling */
+        .key-display {
+            display: inline-flex; align-items: center; justify-content: center;
+            min-width: 40px; padding: 2px 6px;
+            background-color: #f3f4f6; border: 1px solid #d1d5db;
+            border-radius: 4px; font-family: monospace;
+            font-size: 0.85rem; font-weight: 600;
+            color: #4b5563; box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
+            margin: 0 4px;
+        }
+        
+        /* ------------------------------------------- */
+        /* Fixed Message Box Popup Styles (New) */
+        /* ------------------------------------------- */
+        #messageBox {
+            /* 팝업이 화면 하단 중앙에 고정되고 공간을 차지하지 않도록 설정 */
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%) translateY(30px); /* 초기 위치: 중앙에서 약간 아래로 */
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.3s ease-in-out, transform 0.3s ease-in-out;
+            min-width: 250px;
+            font-weight: 600;
+            color: white; /* 텍스트 색상 기본값 */
+        }
+
+        #messageBox.show {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0); /* 보여지는 위치: 슬라이드 업 */
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <!-- 최대 너비 1200px 적용 -->
+    <div class="main-container w-full mx-auto bg-white shadow-xl rounded-xl p-6">
+        <h1 class="text-3xl font-extrabold text-gray-800 mb-6 border-b pb-2">📦 이미지 박스 좌표 추출기</h1>
+        
+        <!-- 1. 드래그 앤 드롭/이미지 로딩 영역 -->
+        <div id="dropArea" class="p-10 mb-6 text-center border-2 border-dashed border-indigo-400 rounded-lg cursor-pointer transition duration-300 hover:border-indigo-600 hover:bg-indigo-50">
+            <p class="text-gray-600 font-semibold">여기에 이미지를 드래그 앤 드롭하거나 클릭하여 파일을 선택하세요.</p>
+            <input type="file" id="fileInput" accept="image/*" class="hidden">
+        </div>
+
+        <!-- 2. 이미지 및 바운딩 박스 표시 영역 -->
+        <div class="mb-6 rounded-lg shadow-lg bg-gray-900" id="imageDisplayWrapper">
+            <div id="imageContainer" class="rounded-lg">
+                <p id="placeholderText" class="text-gray-400">이미지를 업로드해주세요.</p>
+                <img id="uploadedImage" alt="업로드된 이미지" />
+
+                <div id="boundingBox" style="width: 230px; height: 60px; left: 0px; top: 0px; display: none;">
+                    <div data-direction="tl" class="resizer"></div>
+                    <div data-direction="t" class="resizer"></div>
+                    <div data-direction="tr" class="resizer"></div>
+                    <div data-direction="l" class="resizer"></div>
+                    <div data-direction="r" class="resizer"></div>
+                    <div data-direction="bl" class="resizer"></div>
+                    <div data-direction="b" class="resizer"></div>
+                    <div data-direction="br" class="resizer"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. 키보드 단축키 안내 -->
+        <div class="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg shadow-inner">
+            <h3 class="text-lg font-bold text-blue-800 mb-3 flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
+                    <path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 002.98 0zm.01 4.34a.75.75 0 10-1.5 0 .75.75 0 001.5 0zM10 17a.75.75 0 00.75-.75V15h2a.75.75 0 000-1.5h-2v-1.25a.75.75 0 00-1.5 0v1.25h-2a.75.75 0 000 1.5h2v1.25c0 .414.336.75.75.75z" clip-rule="evenodd" />
+                    <path d="M10 2a8 8 0 100 16 8 8 0 000-16zm.75 12.5a.75.75 0 01-1.5 0V14h-2a.75.75 0 010-1.5h2V11a.75.75 0 011.5 0v1.5h2a.75.75 0 010 1.5h-2v.75z" />
+                </svg>
+                키보드 단축키 안내
+            </h3>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-gray-700">
+                <div class="flex justify-between items-center border-b border-blue-100 pb-1">
+                    <span class="font-semibold">위치 이동</span>
+                    <div>
+                        <span class="key-display">방향키</span>
+                    </div>
+                </div>
+                <div class="flex justify-between items-center border-b border-blue-100 pb-1">
+                    <span class="font-semibold">빠른 이동</span>
+                    <div>
+                        <span class="key-display">Shift</span> + <span class="key-display">방향키</span>
+                    </div>
+                </div>
+                <div class="flex justify-between items-center border-b border-blue-100 pb-1">
+                    <span class="font-semibold">크기 조정</span>
+                    <div>
+                        <span class="key-display">Alt</span> + <span class="key-display">방향키</span>
+                    </div>
+                </div>
+                <div class="flex justify-between items-center border-b border-blue-100 pb-1">
+                    <span class="font-semibold">빠른 크기 조절</span>
+                    <div>
+                        <span class="key-display">Alt</span> + <span class="key-display">Shift</span> + <span class="key-display">방향키</span>
+                    </div>
+                </div>
+            </div>
+            <p class="mt-3 text-xs text-blue-600">※ 키보드 조작외 마우스 조작도 가능합니다</p>
+        </div>
+
+        <!-- 5. 최종 값 표시 및 복사 영역 (원본 좌표 값 표시) -->
+        <div class="flex flex-col sm:flex-row justify-between items-center bg-indigo-100 p-4 rounded-lg shadow-md">
+            <div id="outputContainer" class="text-gray-800 font-mono text-sm sm:text-base break-all mb-3 sm:mb-0 leading-relaxed">
+                <div id="outputCoordinates">
+                    <!-- 원본 좌표가 여기에 표시됩니다. -->
+                    <span class="font-bold text-red-600">좌표:</span> L: 0, T: 0, W: 0, H: 0
+                </div>
+            </div>
+            
+            <button id="copyButton" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-lg shadow transition duration-150 active:scale-95">
+                좌표 복사
+            </button>
+        </div>
+
+    </div> <!-- End of main-container -->
+
+    <!-- MESSAGE BOX: Fixed position element relative to viewport -->
+    <div id="messageBox" class="text-center py-3 px-6 text-sm hidden rounded-lg shadow-2xl"></div>
+
+    <script>
+        // DOM elements
+        const dropArea = document.getElementById('dropArea');
+        const fileInput = document.getElementById('fileInput');
+        const imageContainer = document.getElementById('imageContainer');
+        const uploadedImage = document.getElementById('uploadedImage');
+        const boundingBox = document.getElementById('boundingBox');
+        const outputCoordinates = document.getElementById('outputCoordinates');
+        const copyButton = document.getElementById('copyButton');
+        const messageBox = document.getElementById('messageBox');
+        const placeholderText = document.getElementById('placeholderText');
+        const resizers = boundingBox.querySelectorAll('.resizer');
+
+        // Global State Variables
+        let isDragging = false;
+        let isResizing = false;
+        let resizeDirection = null;
+        let startX, startY;
+        let startLeft, startTop, startWidth, startHeight;
+        
+        // Image Display Metrics
+        let horizontalOffset = 0; 
+        let verticalOffset = 0;   
+        let displayedImageWidth = 0; 
+        let displayedImageHeight = 0;
+        let scaleFactor = 1; 
+        
+        let lastOriginalCoords = { l: 0, t: 0, w: 0, h: 0 }; 
+        const MIN_SCALED_SIZE = 10; 
+
+        // ===============================
+        // Helper Functions
+        // ===============================
+
+        /** Clamps a value within a range, rounding all inputs to integers. */
+        function clamp(value, min, max) {
+            return Math.max(Math.round(min), Math.min(Math.round(max), Math.round(value)));
+        }
+
+        /** Calculates image dimensions, offsets, and scale factor. */
+        function calculateImageMetrics() {
+            const originalW = uploadedImage.naturalWidth;
+            const originalH = uploadedImage.naturalHeight;
+
+            if (originalW === 0 || originalH === 0 || uploadedImage.style.display === 'none') {
+                horizontalOffset = 0; 
+                verticalOffset = 0; 
+                displayedImageWidth = 0; 
+                displayedImageHeight = 0;
+                scaleFactor = 1; 
+                return;
+            }
+
+            const imageRect = uploadedImage.getBoundingClientRect();
+            const containerRect = imageContainer.getBoundingClientRect();
+
+            const renderedW = imageRect.width;
+            const renderedH = imageRect.height;
+            const containerW = containerRect.width;
+            const containerH = containerRect.height;
+            
+            horizontalOffset = (containerW - renderedW) / 2;
+            verticalOffset = (containerH - renderedH) / 2;
+            
+            displayedImageWidth = renderedW;
+            displayedImageHeight = renderedH;
+            
+            scaleFactor = originalW / renderedW; 
+        }
+
+        /** Updates the bounding box style and output coordinates based on scaled inputs. */
+        function updateDisplayAndOutput(sL, sT, sW, sH) {
+            
+            // 1. Final Scaled (Screen) Coordinates (Rounded)
+            const finalSL = Math.round(sL);
+            const finalST = Math.round(sT);
+            const finalSW = Math.round(sW);
+            const finalSH = Math.round(sH);
+
+            // ----------------------------------
+            // 2. Calculate Original Coordinates
+            // ----------------------------------
+            
+            const sL_corrected = finalSL - Math.round(horizontalOffset);
+            const sT_corrected = finalST - Math.round(verticalOffset); 
+            
+            let originalL = sL_corrected * scaleFactor;
+            let originalT = sT_corrected * scaleFactor;
+            let originalW = finalSW * scaleFactor;
+            let originalH = finalSH * scaleFactor;
+            
+            // 3. Clamp Original Coordinates to the natural image bounds
+            const maxW_orig = uploadedImage.naturalWidth;
+            const maxH_orig = uploadedImage.naturalHeight;
+
+            const finalOriginalL = Math.round(clamp(originalL, 0, maxW_orig));
+            const finalOriginalT = Math.round(clamp(originalT, 0, maxH_orig));
+            
+            const finalOriginalW = Math.round(clamp(originalW, 1, maxW_orig - finalOriginalL));
+            const finalOriginalH = Math.round(clamp(originalH, 1, maxH_orig - finalOriginalT));
+            
+            lastOriginalCoords = { 
+                l: finalOriginalL, 
+                t: finalOriginalT, 
+                w: finalOriginalW, 
+                h: finalOriginalH 
+            };
+            
+            // 4. Update Box Style (using Scaled coordinates)
+            boundingBox.style.left = `${finalSL}px`;
+            boundingBox.style.top = `${finalST}px`;
+            boundingBox.style.width = `${finalSW}px`;
+            boundingBox.style.height = `${finalSH}px`;
+
+            // 5. Update Output Text
+            outputCoordinates.innerHTML = `
+                <span class="font-bold text-red-600">원본 좌표:</span> L: ${finalOriginalL}, T: ${finalOriginalT}, W: ${finalOriginalW}, H: ${finalOriginalH}
+                <br/>
+            `;
+        }
+
+        /** Applies clamping based on image boundaries and updates the box. */
+        function handleBoxUpdate(sL, sT, sW, sH) {
+            if (boundingBox.style.display === 'none') return;
+            
+            calculateImageMetrics();
+            
+            // **Clamping Boundaries (Integerized)**
+            const iMinL = Math.round(horizontalOffset);
+            const iMaxL = Math.round(horizontalOffset + displayedImageWidth);
+            const iMinT = Math.round(verticalOffset); 
+            const iMaxT = Math.round(verticalOffset + displayedImageHeight);
+
+            // **Integerized Input Coordinates**
+            let isL = Math.round(sL);
+            let isT = Math.round(sT);
+            let isW = Math.round(sW);
+            let isH = Math.round(sH);
+
+            // 1. Enforce minimum size
+            isW = Math.max(MIN_SCALED_SIZE, isW);
+            isH = Math.max(MIN_SCALED_SIZE, isH);
+
+            // 2. Horizontal Clamping (L then W)
+            isL = clamp(isL, iMinL, iMaxL - isW);
+            isW = clamp(isW, MIN_SCALED_SIZE, iMaxL - isL);
+            
+            // 3. Vertical Clamping (T then H)
+            isT = clamp(isT, iMinT, iMaxT - isH); 
+            isH = clamp(isH, MIN_SCALED_SIZE, iMaxT - isT);
+
+            updateDisplayAndOutput(isL, isT, isW, isH);
+        }
+        
+        /** Recalculates metrics and updates the box on window resize. */
+        function handleResize() {
+            if (boundingBox.style.display === 'none') return;
+            handleBoxUpdate(boundingBox.offsetLeft, boundingBox.offsetTop, boundingBox.offsetWidth, boundingBox.offsetHeight);
+        }
+
+        /** 메시지 박스 팝업 표시 (Alert 대체) */
+        function showMessage(text, type = 'success') {
+            // 1. 클래스 설정 및 내용 설정
+            messageBox.textContent = text;
+            messageBox.classList.remove('bg-green-600', 'bg-red-600'); // 기존 색상 클래스 제거
+            messageBox.classList.remove('hidden'); 
+            
+            // 색상 클래스 추가 (팝업이 잘 보이도록 더 진한 색상 사용)
+            if (type === 'success') {
+                messageBox.classList.add('bg-green-600'); 
+            } else if (type === 'error') {
+                messageBox.classList.add('bg-red-600'); 
+            }
+            
+            // 2. 팝업 표시 (CSS 전환을 트리거)
+            // 약간의 지연을 통해 레이아웃이 다시 그려진 후 전환이 시작되도록 함
+            setTimeout(() => {
+                messageBox.classList.add('show');
+            }, 10); 
+
+            // 3. 3초 후 팝업 숨기기
+            setTimeout(() => {
+                messageBox.classList.remove('show');
+                // CSS 전환(0.3초)이 완료될 때까지 기다린 후 display: none 설정
+                setTimeout(() => {
+                    messageBox.classList.add('hidden');
+                }, 300); 
+            }, 800); 
+        }
+
+        // ===============================
+        // 1. Image Loading Logic
+        // ===============================
+
+        /** File processing and image display */
+        function handleFile(file) {
+            if (file && file.type.startsWith('image/')) {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    uploadedImage.src = e.target.result;
+                    uploadedImage.style.display = 'block';
+                    placeholderText.style.display = 'none';
+                    imageContainer.classList.add('has-image');
+                    boundingBox.style.display = 'block';
+
+                    uploadedImage.onload = () => {
+                        calculateImageMetrics();
+
+                        const initialSW = 230;
+                        const initialSH = 60;
+                        
+                        const contentMinL = Math.round(horizontalOffset);
+                        const contentMaxL = Math.round(horizontalOffset + displayedImageWidth);
+                        const contentMinT = Math.round(verticalOffset);
+                        const contentMaxT = Math.round(verticalOffset + displayedImageHeight);
+                        
+                        const imageCenterX = Math.round((contentMinL + contentMaxL) / 2);
+                        const imageCenterY = Math.round((contentMinT + contentMaxT) / 2);
+                        
+                        let initialSL = imageCenterX - Math.round(initialSW / 2);
+                        let initialST = imageCenterY - Math.round(initialSH / 2);
+
+                        initialSL = clamp(initialSL, contentMinL, contentMaxL - initialSW);
+                        initialST = clamp(initialST, contentMinT, contentMaxT - initialSH);
+
+                        handleBoxUpdate(initialSL, initialST, initialSW, initialSH);
+                    };
+                };
+                reader.readAsDataURL(file);
+            } else {
+                showMessage('이미지 파일만 업로드할 수 있습니다.', 'error');
+            }
+        }
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        // Drag and Drop handlers
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, preventDefaults, false);
+        });
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropArea.addEventListener(eventName, () => { dropArea.classList.add('highlight'); }, false);
+        });
+        ['dragleave'].forEach(eventName => {
+            dropArea.addEventListener(eventName, () => { dropArea.classList.remove('highlight'); }, false);
+        });
+        dropArea.addEventListener('drop', (e) => {
+            dropArea.classList.remove('highlight');
+            let dt = e.dataTransfer;
+            let files = dt.files;
+            if (files.length) {
+                handleFile(files[0]);
+            }
+        }, false);
+        dropArea.addEventListener('click', () => {
+            fileInput.click();
+        });
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length) {
+                handleFile(e.target.files[0]);
+            }
+        });
+
+
+        // ===============================
+        // 2. Drag and Resize Logic (Scaled Coordinates)
+        // ===============================
+
+        // 2-A. Start Dragging (Move Box)
+        boundingBox.addEventListener('mousedown', (e) => {
+            if (boundingBox.style.display === 'none') return;
+            
+            if (!e.target.classList.contains('resizer')) {
+                isDragging = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                startLeft = boundingBox.offsetLeft;
+                startTop = boundingBox.offsetTop;
+                startWidth = boundingBox.offsetWidth;
+                startHeight = boundingBox.offsetHeight;
+                
+                boundingBox.style.cursor = 'grabbing';
+                e.preventDefault();
+            }
+        });
+
+        // 2-B. Start Resizing (All Handles)
+        resizers.forEach(resizer => {
+            resizer.addEventListener('mousedown', (e) => {
+                if (boundingBox.style.display === 'none') return;
+                isResizing = true;
+                resizeDirection = e.target.dataset.direction;
+                
+                startX = e.clientX;
+                startY = e.clientY;
+                startLeft = boundingBox.offsetLeft;
+                startTop = boundingBox.offsetTop;
+                startWidth = boundingBox.offsetWidth;
+                startHeight = boundingBox.offsetHeight;
+                e.preventDefault();
+                e.stopPropagation();
+            });
+        });
+
+        // 2-C. Process Move/Resize 
+        document.addEventListener('mousemove', (e) => {
+            if (!isDragging && !isResizing) return;
+
+            let sL = startLeft;
+            let sT = startTop;
+            let sW = startWidth;
+            let sH = startHeight;
+            
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            const direction = resizeDirection;
+
+            if (isDragging) {
+                sL = startLeft + dx;
+                sT = startTop + dy;
+            } else if (isResizing) {
+                if (direction.includes('t')) {
+                    sT = startTop + dy;
+                    sH = startHeight - dy;
+                } else if (direction.includes('b')) {
+                    sH = startHeight + dy;
+                }
+
+                if (direction.includes('l')) {
+                    sL = startLeft + dx;
+                    sW = startWidth - dx;
+                } else if (direction.includes('r')) {
+                    sW = startWidth + dx;
+                }
+            }
+            
+            handleBoxUpdate(sL, sT, sW, sH);
+        });
+
+        // 2-D. End Move/Resize
+        document.addEventListener('mouseup', () => {
+            isDragging = false;
+            isResizing = false;
+            resizeDirection = null;
+            boundingBox.style.cursor = 'move';
+        });
+
+        // ===============================
+        // 3. Copy Logic (Original Coordinates)
+        // ===============================
+        copyButton.addEventListener('click', () => {
+            const coordsText = `L: ${lastOriginalCoords.l}, T: ${lastOriginalCoords.t}, W: ${lastOriginalCoords.w}, H: ${lastOriginalCoords.h}`;
+
+            const tempTextArea = document.createElement("textarea");
+            tempTextArea.value = coordsText;
+            
+            tempTextArea.style.position = 'absolute';
+            tempTextArea.style.left = '-9999px';
+            tempTextArea.style.top = '0';
+            
+            document.body.appendChild(tempTextArea);
+            tempTextArea.select();
+            
+            try {
+                const successful = document.execCommand('copy');
+                if (successful) {
+                    showMessage('원본 좌표 값이 클립보드에 복사되었습니다!');
+                } else {
+                    showMessage('복사 실패: 브라우저가 지원하지 않거나 권한이 없습니다.', 'error');
+                }
+            } catch (err) {
+                console.error('Copy failed:', err);
+                showMessage('복사 실패: 수동으로 복사해주세요.', 'error');
+            }
+            
+            document.body.removeChild(tempTextArea);
+        });
+
+        // ===============================
+        // 4. Keyboard Control Logic (Scaled Coordinates)
+        // ===============================
+        document.addEventListener('keydown', (e) => {
+            if (boundingBox.style.display === 'none') return;
+            
+            const step = e.shiftKey ? 10 : 1; 
+            
+            let sL = boundingBox.offsetLeft;
+            let sT = boundingBox.offsetTop;
+            let sW = boundingBox.offsetWidth;
+            let sH = boundingBox.offsetHeight;
+
+            let updated = false;
+
+            if (e.altKey) {
+                // Resize
+                switch (e.key) {
+                    case 'ArrowLeft': sW -= step; updated = true; break;
+                    case 'ArrowRight': sW += step; updated = true; break;
+                    case 'ArrowUp': sH -= step; updated = true; break;
+                    case 'ArrowDown': sH += step; updated = true; break;
+                }
+            } else {
+                // Move
+                switch (e.key) {
+                    case 'ArrowLeft': sL -= step; updated = true; break;
+                    case 'ArrowRight': sL += step; updated = true; break;
+                    case 'ArrowUp': sT -= step; updated = true; break;
+                    case 'ArrowDown': sT += step; updated = true; break;
+                }
+            }
+            
+            if (updated) {
+                e.preventDefault(); 
+                handleBoxUpdate(sL, sT, sW, sH);
+            }
+        });
+
+
+        // Initial setup and event listeners
+        window.addEventListener('load', () => {
+            handleBoxUpdate(boundingBox.offsetLeft, boundingBox.offsetTop, boundingBox.offsetWidth, boundingBox.offsetHeight);
+        });
+        
+        window.addEventListener('resize', handleResize);
+
+    </script>
+</body>
+</html>
